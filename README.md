@@ -30,7 +30,13 @@ begins a new stationary collection window.
 | `imu_topic` | `/imu/data_raw` | Input IMU topic |
 | `output_topic` | `/imu/data_calibrated` | Calibrated IMU topic |
 | `sample_count` | `400` | Samples collected per calibration run |
+| `calibration_timeout_s` | `5.0` | Maximum gap in seconds between samples during calibration (positive float) |
 | `gravity_tolerance` | `0.15` | Allowed deviation of mean gravity magnitude from `9.80665` m/s^2 |
+
+If no sample arrives within this interval at startup, after a manual restart,
+or during collection, the node warns once and discards the partial window.
+The next sample starts a fresh window. The timeout uses a steady clock and
+does not invalidate a completed calibration.
 
 ## Install
 

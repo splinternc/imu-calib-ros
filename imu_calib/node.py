@@ -1,7 +1,10 @@
 """ROS 2 node that calibrates IMU bias while the robot is stationary."""
 from __future__ import annotations
 
+from math import isfinite
+
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from sensor_msgs.msg import Imu
 from std_srvs.srv import Trigger
@@ -17,6 +20,7 @@ class ImuCalibrationNode(Node):
         self.declare_parameter("imu_topic", "/imu/data_raw")
         self.declare_parameter("output_topic", "/imu/data_calibrated")
         self.declare_parameter("sample_count", 400)
+        self.declare_parameter("calibration_timeout_s", 5.0)
         self.declare_parameter("gravity_tolerance", 0.15)
 
         imu_topic = self.get_parameter("imu_topic").value
@@ -27,6 +31,13 @@ class ImuCalibrationNode(Node):
         self.estimator = StaticBiasEstimator(expected_samples=sample_count)
         self.result: CalibrationResult | None = None
 
+        timeout = float(self.get_parameter("calibration_timeout_s").value)
+        if not isfinite(timeout) or timeout < 1e-9:
+            raise ValueError("calibration_timeout_s must be finite and at least 1 ns")
+        self._timeout = self.create_timer(
+            timeout, self._on_timeout, clock=Clock(clock_type=ClockType.STEADY_TIME)
+        )
+
         self.subscription = self.create_subscription(Imu, imu_topic, self._on_imu, 50)
         self.publisher = self.create_publisher(Imu, output_topic, 50)
         self.create_service(Trigger, "~/start_calibration", self._on_start_calibration)
@@ -35,9 +46,18 @@ class ImuCalibrationNode(Node):
             f"listening on {imu_topic}, publishing calibrated data on {output_topic}"
         )
 
+    def _on_timeout(self) -> None:
+        self._timeout.cancel()
+        self.get_logger().warning(
+            f"IMU calibration timed out after {self.estimator.sample_count} samples, "
+            "restarting collection when data resumes"
+        )
+        self.estimator.reset()
+
     def _on_start_calibration(self, request, response):
         self.result = None
         self.estimator.reset()
+        self._timeout.reset()
         self.get_logger().info("calibration started; keep the IMU stationary")
         response.success = True
         response.message = (
@@ -58,9 +78,14 @@ class ImuCalibrationNode(Node):
         )
 
         if self.result is None:
+            # A resumed subscription can run before an already due timer.
+            if self._timeout.is_ready():
+                self._on_timeout()
             completed = self.estimator.add(*accel, *gyro)
             if completed is None:
+                self._timeout.reset()
                 return
+            self._timeout.cancel()
             self.result = completed
             self._report_result(completed)
 
